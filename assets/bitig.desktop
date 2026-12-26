@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Bitig
+Comment=Write a note or a task into your Obsidian vault
+Exec=bitig
+Icon=bitig
+NoDisplay=true
+Categories=Utility;
+Keywords=note;task;todo;obsidian;
