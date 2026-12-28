@@ -20,8 +20,12 @@ const GAP: f32 = 10.0;
 const BAR: f32 = 30.0;
 const ROW: f32 = 34.0;
 const ROW_GAP: f32 = 2.0;
-/// Of the box; everything inside it is less round.
-const CORNER: f32 = 10.0;
+/// Corner radii by role: the box and what opens over it, what is clicked or
+/// written in, and what lies inside a row or is small. Next to the edge of its
+/// container a shape gets `max(role, outer radius - gap)`.
+const SURFACE: f32 = 10.0;
+const CONTROL: f32 = 6.0;
+const DETAIL: f32 = 4.0;
 /// Rows seen without scrolling, and rows there are at all.
 const ROWS: usize = 6;
 const ROW_LIMIT: usize = 40;
@@ -244,7 +248,9 @@ impl View {
     ) {
         let hovered = self.is_hovered(&id);
         if hovered {
-            c.fill(area, 6.0, self.theme.fg, 0.1);
+            let in_row = matches!(id, Id::Check(_) | Id::Trash(..) | Id::Obsidian(..));
+            let radius = if in_row { DETAIL } else { CONTROL };
+            c.fill(area, radius, self.theme.fg, 0.1);
         }
         let color = if hovered {
             self.theme.fg
@@ -276,9 +282,9 @@ impl View {
         let w = text_width(&mut self.fonts, text, f, c.scale) + if main { 28.0 } else { 20.0 };
         let area = Rect::new(right - w, y, w, BAR);
         if main {
-            c.fill(area, 6.0, t.accent, if hovered { 0.88 } else { 1.0 });
+            c.fill(area, CONTROL, t.accent, if hovered { 0.88 } else { 1.0 });
         } else if hovered {
-            c.fill(area, 6.0, t.raised, 1.0);
+            c.fill(area, CONTROL, t.raised, 1.0);
         }
         let x = area.x + if main { 14.0 } else { 10.0 };
         c.text(&mut self.fonts, text, x, y + BAR / 2.0, w, f);
@@ -292,9 +298,9 @@ impl View {
         let t = self.theme;
         let whole = Rect::new(0.0, 0.0, WIDTH, self.box_height(app));
         if c.origin > 0.0 {
-            c.shadow(whole, CORNER);
+            c.shadow(whole, SURFACE);
         }
-        c.framed(whole, CORNER, t.bg, t.line);
+        c.framed(whole, SURFACE, t.bg, t.line);
         self.add(whole, Id::Box, "");
         let (x, w) = (PAD, WIDTH - 2.0 * PAD);
         let mut y = PAD;
@@ -344,7 +350,7 @@ impl View {
 
     fn draw_field(&mut self, c: &mut Canvas, app: &App, frame: Rect) {
         let t = self.theme;
-        c.fill(frame, 8.0, t.field, 1.0);
+        c.fill(frame, CONTROL, t.field, 1.0);
         let text = frame.inset(FIELD_PAD);
         self.field
             .update(&mut self.fonts, &app.editor, text.w, text.h, c.scale);
@@ -374,9 +380,9 @@ impl View {
         }
         for (i, path) in paths.into_iter().take(PICTURES).enumerate() {
             let area = Rect::new(x + i as f32 * 104.0, y, 96.0, 60.0);
-            c.fill(area, 5.0, self.theme.raised, 1.0);
+            c.fill(area, CONTROL, self.theme.raised, 1.0);
             match self.pictures.get(&path) {
-                Some(Some(picture)) => c.picture(picture, area, 6.0),
+                Some(Some(picture)) => c.picture(picture, area, CONTROL),
                 Some(None) => {}
                 None if self.wanted.contains(&path) => {}
                 None => self.wanted.push(path),
@@ -405,7 +411,7 @@ impl View {
         let fixed = app.is_task();
         let area = Rect::new(x, y, 170.0, BAR);
         let on = !fixed && (self.is_hovered(&Id::Folder) || self.picker.is_some());
-        c.fill(area, 6.0, t.raised, if on { 1.0 } else { 0.6 });
+        c.fill(area, CONTROL, t.raised, if on { 1.0 } else { 0.6 });
         let color = if fixed { t.dim } else { t.fg };
         let room = if fixed { 150.0 } else { 128.0 };
         c.text(
@@ -465,7 +471,7 @@ impl View {
             let w = text_width(&mut self.fonts, &text, f, c.scale) + 20.0;
             let area = Rect::new(x, y, w, BAR);
             if active {
-                c.fill(area, 6.0, t.raised, 1.0);
+                c.fill(area, CONTROL, t.raised, 1.0);
             }
             c.text(&mut self.fonts, &text, x + 10.0, y + BAR / 2.0, w, f);
             self.add(area, id, "");
@@ -575,7 +581,7 @@ impl View {
         ];
         let on = self.hovered.as_ref().is_some_and(|h| parts.contains(h));
         if open || on {
-            c.fill(row, 6.0, t.raised, if open { 1.0 } else { 0.7 });
+            c.fill(row, CONTROL, t.raised, if open { 1.0 } else { 0.7 });
         }
         // What can be done with a row steps back until the row is meant.
         let quiet = if on { 1.0 } else { 0.55 * alpha };
@@ -638,7 +644,7 @@ impl View {
         };
         let shown = app.folders.len().min(PICKER_ROWS) as f32;
         let area = Rect::new(x, y, 260.0, shown * PICKER_ROW + 8.0);
-        c.framed(area, 8.0, mix(t.bg, t.raised, 0.6), t.line);
+        c.framed(area, SURFACE, mix(t.bg, t.raised, 0.6), t.line);
         self.add(area, Id::Box, "");
         let inner = area.inset(4.0);
         c.clip(Some(inner));
@@ -654,7 +660,7 @@ impl View {
                 continue;
             }
             if i == selected || self.is_hovered(&Id::Choice(i)) {
-                c.fill(row, 5.0, t.fg, if i == selected { 0.12 } else { 0.06 });
+                c.fill(row, CONTROL, t.fg, if i == selected { 0.12 } else { 0.06 });
             }
             c.text(
                 &mut self.fonts,
@@ -700,7 +706,7 @@ impl View {
         let w = text_width(&mut self.fonts, tip, f, c.scale) + 16.0;
         let x = (at.x + at.w / 2.0 - w / 2.0).clamp(6.0, WIDTH - w - 6.0);
         let area = Rect::new(x, at.y - 28.0, w, 24.0);
-        c.framed(area, 5.0, t.raised, t.line);
+        c.framed(area, DETAIL, t.raised, t.line);
         c.text(&mut self.fonts, tip, x + 8.0, area.y + 12.0, w, f);
     }
 }
