@@ -78,7 +78,7 @@ card = "#232629"                  # Optional, behind the text
 error = "#f19a9f"                 # Optional
 ```
 
-Bitig adjusts colors that would be hard to read, and keeps its own if the text could not be read at all.
+Bitig uses these colors as they are, and keeps its own if the text could not be read at all.
 
 ## Tasks
 

@@ -26,7 +26,7 @@ impl Default for Theme {
             [0xe2, 0xe6, 0xeb],
             None,
             [0x9b, 0xc2, 0xed],
-            [0xf1, 0x9a, 0x9f],
+            None,
         )
     }
 }
@@ -50,21 +50,11 @@ impl Theme {
         if contrast(bg, fg) < 4.5 {
             return None;
         }
-        let red = if luminance(bg) > luminance(fg) {
-            [0xb0, 0x1b, 0x3c]
-        } else {
-            [0xf1, 0x9a, 0x9f]
-        };
-        Some(Self::from(
-            bg,
-            fg,
-            get("card"),
-            accent,
-            get("error").unwrap_or(red),
-        ))
+        Some(Self::from(bg, fg, get("card"), accent, get("error")))
     }
 
-    fn from(bg: Rgb, fg: Rgb, card: Option<Rgb>, accent: Rgb, error: Rgb) -> Self {
+    /// Given colours are used as they are. The shades between them are derived.
+    fn from(bg: Rgb, fg: Rgb, card: Option<Rgb>, accent: Rgb, error: Option<Rgb>) -> Self {
         let field = card.map_or(mix(bg, fg, 0.05), |c| mix(bg, c, 0.6));
         let field = if contrast(field, fg) < 4.5 {
             mix(bg, fg, 0.05)
@@ -77,7 +67,11 @@ impl Theme {
         } else {
             bg
         };
-        let accent = legible(accent, ground, fg, 4.5);
+        let red = if luminance(bg) > luminance(fg) {
+            [0xb0, 0x1b, 0x3c]
+        } else {
+            [0xf1, 0x9a, 0x9f]
+        };
         Theme {
             bg,
             field,
@@ -92,7 +86,7 @@ impl Theme {
             } else {
                 fg
             },
-            error: legible(error, ground, fg, 4.5),
+            error: error.unwrap_or_else(|| legible(red, ground, fg, 4.5)),
         }
     }
 }
@@ -166,9 +160,10 @@ mod tests {
         }
     }
 
-    // Whatever palette arrives, text on it has to be readable.
+    // The accent and error colours stay as given. All other text has to be
+    // readable, whatever palette arrives.
     #[test]
-    fn always_legible() {
+    fn keeps_colors_and_text_legible() {
         let shades = [
             "#000000", "#ffffff", "#808080", "#1e1e2e", "#eff1f5", "#ff0000", "#00ff00", "#0000ff",
         ];
@@ -182,15 +177,19 @@ mod tests {
                         continue;
                     };
                     for ground in [t.bg, t.field] {
-                        for c in [t.fg, t.dim, t.accent, t.error] {
+                        for c in [t.fg, t.dim] {
                             assert!(contrast(c, ground) >= 4.4, "{text} {t:?}");
                         }
                         assert!(contrast(t.faint, ground) >= 2.9, "{text}");
                     }
-                    assert!(contrast(t.on_accent, t.accent) >= 3.0, "{text} {t:?}");
+                    assert_eq!([Some(t.accent), Some(t.error)], [hex(other); 2]);
+                    assert!(contrast(t.on_accent, t.accent) >= 2.1, "{text} {t:?}");
                 }
             }
         }
+        let t = Theme::parse("background=\"#1e1e2e\"\nforeground=\"#cdd6f4\"\naccent=\"#1e1e2e\"")
+            .unwrap();
+        assert!(contrast(t.error, t.field) >= 4.5);
         let t = Theme::default();
         assert!(contrast(t.dim, t.field) >= 4.5 && contrast(t.on_accent, t.accent) >= 4.5);
     }
