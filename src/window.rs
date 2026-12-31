@@ -2,10 +2,11 @@
 
 use crate::app::{App, Effect};
 use crate::commands;
-use crate::config::{self, Config};
+use crate::config::Places;
 use crate::draw::{Canvas, Fonts, SHADOW};
 use crate::input::{self, Clip, Mouse};
 use crate::instance::Instance;
+use crate::obsidian::Vault;
 use crate::shm::Shared;
 use crate::theme::Theme;
 use crate::view::{self, HEIGHT, Id, View, WIDTH};
@@ -47,9 +48,7 @@ use xkbcommon::xkb;
 const TICK: Duration = Duration::from_secs(1);
 const TIP_DELAY: Duration = Duration::from_millis(500);
 const LEFT_BUTTON: u32 = 0x110;
-/// Kept free above and below the box.
-const MARGIN: f32 = SHADOW;
-/// The same on a screen that is too low for that.
+/// Kept free below the box on a low screen.
 const EDGE: f32 = 12.0;
 const PASTE_LIMIT: u64 = 64 << 20;
 const TEXT_TYPES: [&str; 5] = [
@@ -86,6 +85,8 @@ enum Job {
     Picture(Vec<u8>, &'static str),
     Captured(Result<Option<Vec<u8>>, String>),
     Thumbnail(PathBuf, Option<Pixmap>),
+    /// The tags of a vault.
+    Tags(PathBuf, Vec<String>),
 }
 
 #[derive(Default)]
@@ -122,7 +123,7 @@ struct Window {
     configured: bool,
     waiting: bool,
     buffers: Vec<Buffer>,
-    /// Top left corner of the box; it stays put while the box changes size.
+    /// Top left corner of the box.
     place: Option<(f32, f32)>,
 }
 
@@ -201,8 +202,8 @@ pub fn run() -> Result<(), String> {
     else {
         return Ok(());
     };
-    let config = Config::load();
-    let family = config.font.clone();
+    let app = App::new(Places::find());
+    let family = app.config.font.clone();
     let fonts = std::thread::spawn(move || Fonts::new(&family));
 
     let (wake_end, write_end) = rustix::pipe::pipe_with(
@@ -218,7 +219,6 @@ pub fn run() -> Result<(), String> {
     let mut queue = connection.new_event_queue();
     let handle = queue.handle();
     connection.display().get_registry(&handle, ());
-    let app = App::new(config, config::state_dir(), config::trash_dir());
     let fonts = fonts.join().map_err(|_| "could not load the fonts")??;
     let (jobs, results) = channel();
     let mut desktop = Desktop {
@@ -299,6 +299,7 @@ impl Desktop {
                     self.draw()?;
                 }
                 self.load_pictures();
+                self.load_tags();
             }
             connection.flush().map_err(|e| e.to_string())?;
 
@@ -399,15 +400,16 @@ impl Desktop {
         match job {
             Job::Text(bytes) => {
                 let text = String::from_utf8_lossy(&bytes);
-                self.app.edit(|e| e.insert(&text));
+                self.app.insert(&text);
             }
             Job::Picture(bytes, _) if bytes.is_empty() => {
-                self.app.message = Some(("Could not read the picture".into(), true));
+                self.app.message = Some("Could not read the picture".into());
             }
             Job::Picture(bytes, extension) => self.app.add_picture(&bytes, extension),
             Job::Thumbnail(path, picture) => {
                 self.view.pictures.insert(path, picture);
             }
+            Job::Tags(vault, tags) => self.app.found_tags(&vault, tags),
             Job::Captured(result) => {
                 self.capturing = false;
                 self.app.captured(result);
@@ -425,6 +427,16 @@ impl Desktop {
             self.work(move || {
                 let picture = view::load_picture(&path, scale);
                 Job::Thumbnail(path, picture)
+            });
+        }
+    }
+
+    fn load_tags(&mut self) {
+        if std::mem::take(&mut self.app.tags_wanted) {
+            let vault = self.app.vault().to_path_buf();
+            self.work(move || {
+                let tags = Vault::read(&vault).tags(&vault);
+                Job::Tags(vault, tags)
             });
         }
     }
@@ -524,18 +536,16 @@ impl Desktop {
         };
 
         let (width, height) = (w.size.0 as f32, w.size.1 as f32);
-        self.view.fit(&self.app, height - 2.0 * EDGE);
-        let tall = self.view.box_height(&self.app);
-        let (x, y) = w
-            .place
-            .unwrap_or(((width - WIDTH) / 2.0, (height - tall) / 2.0));
-        let y = if matches!(w.role, Role::Window(..)) {
+        let top = if matches!(w.role, Role::Window(..)) {
             0.0
         } else {
-            let margin = MARGIN.min((height - tall) / 2.0).max(0.0);
-            y.min(height - tall - margin).max(margin)
+            View::top(height)
         };
-        let at = [x.max(0.0), y].map(|v| (v * w.scale).round() as usize);
+        self.view.fit(&self.app, height, top, w.scale);
+        let tall = self.view.box_height(&self.app);
+        let y = top.min(height - tall - EDGE).max(0.0);
+        let x = ((width - WIDTH) / 2.0).max(0.0);
+        let at = [x, y].map(|v| (v * w.scale).round() as usize);
         w.place = Some((at[0] as f32 / w.scale, at[1] as f32 / w.scale));
 
         // Without room for the shadow there is none.
@@ -614,8 +624,8 @@ impl Desktop {
     fn set_cursor(&self) {
         let Some(device) = &self.cursor else { return };
         let shape = match self.view.hovered {
-            Some(Id::Field) => Shape::Text,
-            None | Some(Id::Box | Id::List) => Shape::Default,
+            Some(Id::Field | Id::Title | Id::Tags) => Shape::Text,
+            None | Some(Id::Box) => Shape::Default,
             Some(_) => Shape::Pointer,
         };
         device.set_shape(self.pointer_serial, shape);
@@ -672,7 +682,7 @@ impl Desktop {
     // Clipboard -------------------------------------------------------------
 
     fn copy(&mut self) {
-        let text = self.app.editor.selected().to_string();
+        let text = self.app.active().selected().to_string();
         let (Some(manager), Some(device)) = (&self.globals.data, &self.clipboard.device) else {
             return;
         };
@@ -693,7 +703,7 @@ impl Desktop {
     fn paste(&mut self) {
         if let Some((_, text)) = &self.clipboard.own {
             let text = text.clone();
-            self.app.edit(|e| e.insert(&text));
+            self.app.insert(&text);
             return;
         }
         let Some(offer) = self.clipboard.offer.clone() else {

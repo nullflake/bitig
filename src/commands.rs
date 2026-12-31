@@ -50,7 +50,7 @@ fn detach(command: &mut Command) {
 pub fn open_in_obsidian(path: &Path) {
     let link = format!(
         "obsidian://open?path={}",
-        store::encode(&path.to_string_lossy(), false)
+        store::encode(&path.to_string_lossy())
     );
     detach(Command::new("xdg-open").arg(link));
 }
@@ -75,6 +75,8 @@ pub fn notify_and_wait(title: &str, body: &str, path: &Path) {
         .replace('>', "&gt;");
     let args = [
         "--app-name=Bitig",
+        "--icon=bitig",
+        "--hint=string:desktop-entry:bitig",
         "--action=open=Open in Obsidian",
         "--",
         title,

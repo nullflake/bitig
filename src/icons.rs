@@ -5,36 +5,28 @@ use tiny_skia::{Path, PathBuilder};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Icon {
-    Back,
     Camera,
     Check,
-    Chevron,
-    Circle,
-    CircleCheck,
-    External,
-    Trash,
+    Close,
+    Plus,
+    Settings,
 }
 
 impl Icon {
     /// The drawing on a grid of 24 by 24, as in the original files.
     fn data(self) -> &'static str {
         match self {
-            Icon::Back => "M5 12l14 0M5 12l6 6M5 12l6 -6",
             Icon::Camera => {
                 "M5 7h1a2 2 0 0 0 2 -2a1 1 0 0 1 1 -1h6a1 1 0 0 1 1 1a2 2 0 0 0 2 2h1a2 2 0 0 1 2 2v9a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-9a2 2 0 0 1 2 -2\
                  M9 13a3 3 0 1 0 6 0a3 3 0 0 0 -6 0"
             }
             Icon::Check => "M5 12l5 5l10 -10",
-            Icon::Chevron => "M6 9l6 6l6 -6",
-            Icon::Circle => "M3 12a9 9 0 1 0 18 0a9 9 0 1 0 -18 0",
-            Icon::CircleCheck => "M3 12a9 9 0 1 0 18 0a9 9 0 1 0 -18 0M9 12l2 2l4 -4",
-            Icon::External => {
-                "M12 6h-6a2 2 0 0 0 -2 2v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2 -2v-6M11 13l9 -9M15 4h5v5"
-            }
-            Icon::Trash => {
-                "M4 7l16 0M10 11l0 6M14 11l0 6\
-                 M5 7l1 12a2 2 0 0 0 2 2h8a2 2 0 0 0 2 -2l1 -12\
-                 M9 7v-3a1 1 0 0 1 1 -1h4a1 1 0 0 1 1 1v3"
+            Icon::Close => "M18 6l-12 12M6 6l12 12",
+            Icon::Plus => "M12 5l0 14M5 12l14 0",
+            // Not one of Tabler's.
+            Icon::Settings => {
+                "M4 8h9M17 8h3M13 8a2 2 0 1 0 4 0a2 2 0 0 0 -4 0\
+                 M4 16h3M11 16h9M7 16a2 2 0 1 0 4 0a2 2 0 0 0 -4 0"
             }
         }
     }
@@ -123,15 +115,12 @@ fn arc(
 mod tests {
     use super::*;
 
-    const ALL: [Icon; 8] = [
-        Icon::Back,
+    const ALL: [Icon; 5] = [
         Icon::Camera,
         Icon::Check,
-        Icon::Chevron,
-        Icon::Circle,
-        Icon::CircleCheck,
-        Icon::External,
-        Icon::Trash,
+        Icon::Close,
+        Icon::Plus,
+        Icon::Settings,
     ];
 
     #[test]
@@ -150,7 +139,10 @@ mod tests {
             let b = read(data).unwrap().bounds();
             [b.left(), b.top(), b.right(), b.bottom()].map(|v| (v * 10.0).round() / 10.0)
         };
-        assert_eq!(bounds(Icon::Circle.data()), [3.0, 3.0, 21.0, 21.0]);
+        assert_eq!(
+            bounds("M3 12a9 9 0 1 0 18 0a9 9 0 1 0 -18 0"),
+            [3.0, 3.0, 21.0, 21.0]
+        );
         // Half circles from (5,10) to (15,10): over the top or the bottom.
         assert_eq!(bounds("M5 10a5 5 0 0 1 10 0"), [5.0, 5.0, 15.0, 10.0]);
         assert_eq!(bounds("M5 10a5 5 0 0 0 10 0"), [5.0, 10.0, 15.0, 15.0]);

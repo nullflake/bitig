@@ -36,15 +36,6 @@ impl Rect {
             self.h - 2.0 * by,
         )
     }
-
-    pub fn overlap(&self, o: &Rect) -> Rect {
-        let (x, y) = (self.x.max(o.x), self.y.max(o.y));
-        let (r, b) = (
-            (self.x + self.w).min(o.x + o.w),
-            (self.y + self.h).min(o.y + o.h),
-        );
-        Rect::new(x, y, (r - x).max(0.0), (b - y).max(0.0))
-    }
 }
 
 pub struct Fonts {
@@ -119,10 +110,6 @@ pub fn font(size: f32, color: Rgb) -> Font {
 impl Font {
     pub fn bold(self) -> Self {
         Font { bold: true, ..self }
-    }
-
-    pub fn alpha(self, alpha: f32) -> Self {
-        Font { alpha, ..self }
     }
 }
 

@@ -1,22 +1,21 @@
 # Bitig
 
-Bitig is a small box that opens over your desktop, takes a note or a task, and puts it into your [Obsidian](https://obsidian.md) vault. Obsidian does not have to be running. Notes and tasks are plain Markdown files.
+Bitig is a small box that opens over your desktop, takes a note, and puts it into your [Obsidian](https://obsidian.md) vault. Obsidian does not have to be running. Notes are plain Markdown files, and reading or changing them later is up to Obsidian.
 
-![Bitig with a task being typed above the list of tasks](assets/screenshot.png)
+![Bitig with a note, its title and a tag, and the list of tags](assets/screenshot.png)
 
 ## Features
 
 - **Write and go:** `Ctrl+Enter` saves and closes the box. If you only close it, your unfinished text is there the next time
-- **Tasks:** start a line with `+`, and end it with a day if you like: `+ pay the bill tomorrow`
-- **Notes and tasks at hand:** open, finish or delete them in the box. An open one saves itself, and deleted ones go to the trash
+- **A name for every note:** type a title, or leave it to the first line. You see the name before you save, also when it gets a number because it is taken
+- **Tags:** pick from those in your vault, the most used ones first, or type a new one
 - **Pictures:** paste one with `Ctrl+V`, or select a part of the screen
-- **Together with Obsidian:** changes made in both places at once are merged. If they do not fit together, you keep both versions
+- **Follows Obsidian:** new notes use the template and the folders that are set in your vault
 - **Light:** a single program that draws itself, without a toolkit. It only runs while the box is open, or while other programs may still paste what you copied in it
 
 ## Before you rely on it
 
 - **Only Wayland:** the box needs a compositor with the layer shell protocol, such as Sway, Hyprland or niri. Elsewhere, as on GNOME, it opens as a normal window, and screenshots may not work.
-- **Dates in English and Turkish:** `today`, `tomorrow`, `friday`, `next week`, `in 3 days`, `5 jan` and `2027-01-05`, or `yarın`, `cuma`, `3 gün sonra` and `5 ocak`. A date only counts at the end of the line.
 - **No input methods:** dead keys and the compose key work, but you cannot write Chinese, Japanese or Korean.
 
 ## Install
@@ -55,16 +54,19 @@ The same key closes the box again.
 
 ## Configuration
 
-Bitig reads `~/.config/bitig/config.toml` when it opens. Everything is optional; these are the defaults:
+The button beside the camera sets the vault and the notification. Bitig keeps these choices in `~/.config/bitig/settings`.
+
+You can also write `~/.config/bitig/config.toml` yourself. Everything is optional, and what you choose in the box counts more. These are the defaults:
 
 ```toml
 vault = "~/Documents/Obsidian"
-notes = "Quick/Notes"             # Folders inside the vault
-tasks = "Quick/Tasks"
 font = ""                         # The sans-serif font of your system
+notification = "on"               # Or "off"
 ```
 
-Pictures go into a folder called `images` beside the one for notes. You can pick another folder for a single note in the box.
+### From Obsidian
+
+Three settings come from Obsidian itself, under *Files and links*: the folder for new notes, the folder for attachments and the template for new notes. Bitig fills in `{{title}}`, `{{date}}` and `{{time}}`, and adds your tags to the `tags` property. Without a template, a note starts with that property alone.
 
 ### Colors
 
@@ -80,26 +82,15 @@ error = "#f19a9f"                 # Optional
 
 Bitig uses these colors as they are, and keeps its own if the text could not be read at all.
 
-## Tasks
-
-Each task is a file of its own, so it can hold a description, links and pictures:
-
-```markdown
----
-done: false
-due: 2026-12-27
----
-The reference number is on the last letter.
-```
-
-In the box, the first line is the task with its day, and the description follows below it. Your own properties are left as they are. In Obsidian, a [base](https://help.obsidian.md/bases) can show all tasks in one table.
-
 ## Keys
 
 | Key | |
 | --- | --- |
 | `Ctrl+Enter` | Save and close |
-| `Esc` | Go back from an open note, then close the box. Your text is kept |
+| `Ctrl+Shift+Enter` | Save and open the note in Obsidian |
+| `Tab` | Go to the title, the tags and back to the text |
+| `Esc` | Close the list of tags or the settings, then the box. Your text is kept |
+| `Ctrl+,` | Settings |
 | `Ctrl+V` | Paste text or a picture |
 | `Ctrl+Z`, `Ctrl+Y` | Undo and redo |
 
@@ -116,4 +107,4 @@ While it runs, Bitig uses `fc-match` to find your font, slurp and grim for scree
 
 ## License
 
-[MIT](LICENSE). The icons are from [Tabler Icons](https://tabler.io/icons), also under the [MIT license](assets/tabler-icons-license.txt).
+[MIT](LICENSE). Most icons are from [Tabler Icons](https://tabler.io/icons), also under the [MIT license](assets/tabler-icons-license.txt).

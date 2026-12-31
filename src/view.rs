@@ -1,54 +1,54 @@
 //! What the box looks like, and what lies under the pointer.
 
-use crate::app::{App, Tab};
-use crate::clock;
-use crate::draw::{Canvas, Font, Fonts, Rect, font, text_width};
-use crate::field::{Field, LINE};
+use crate::app::{App, Focus, Setting};
+use crate::draw::{Canvas, Fonts, Rect, font, text_width};
+use crate::field::{Field, Type};
 use crate::icons::Icon;
-use crate::rules;
 use crate::theme::{Theme, mix};
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::time::SystemTime;
 use tiny_skia::Pixmap;
 
 pub const WIDTH: f32 = 632.0;
-/// Room for the box and what opens above it.
-pub const HEIGHT: f32 = 700.0;
+/// Room for the box and what opens below it.
+pub const HEIGHT: f32 = 800.0;
+const BELOW: f32 = 280.0;
 const PAD: f32 = 16.0;
 const GAP: f32 = 10.0;
 const BAR: f32 = 30.0;
-const ROW: f32 = 34.0;
-const ROW_GAP: f32 = 2.0;
+const TITLE: f32 = 38.0;
 /// Corner radii by role: the box and what opens over it, what is clicked or
 /// written in, and what lies inside a row or is small. Next to the edge of its
 /// container a shape gets `max(role, outer radius - gap)`.
 const SURFACE: f32 = 10.0;
 const CONTROL: f32 = 6.0;
 const DETAIL: f32 = 4.0;
-/// Rows seen without scrolling, and rows there are at all.
-const ROWS: usize = 6;
-const ROW_LIMIT: usize = 40;
+/// Rows of text in a box that was just opened.
+const ROWS: usize = 3;
 const PICTURES: usize = 5;
-const PICKER_ROW: f32 = 30.0;
-const PICKER_ROWS: usize = 8;
+const CHOICE: f32 = 30.0;
+const CHOICES: usize = 6;
 const FIELD_PAD: f32 = 10.0;
+/// The letters of title and text.
+const LETTERS: Type = Type {
+    size: 15.0,
+    line: 22.0,
+};
+const MESSAGE: f32 = 26.0;
+const TAG_INPUT: f32 = 130.0;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Id {
     Field,
-    Folder,
+    Title,
+    Tags,
+    /// A chosen tag, which a click takes away.
+    Tag(String),
     Choice(usize),
-    Undo,
+    Settings,
+    Setting(Setting),
     Camera,
-    Back,
     Save,
-    Tab(Tab),
-    Check(String),
-    Row(Tab, String),
-    Obsidian(Tab, String),
-    Trash(Tab, String),
-    List,
     /// The box itself, where nothing happens.
     Box,
 }
@@ -60,23 +60,29 @@ struct Hit {
 }
 
 #[derive(Default)]
-struct Picker {
-    selected: usize,
-    scroll: f32,
+struct Panel {
+    /// What the arrow keys have reached.
+    marked: Option<usize>,
 }
 
 pub struct View {
-    /// The most rows of the list that are shown at once.
+    /// Rows of text that are shown.
     rows: usize,
+    /// How far down things may be drawn, seen from the top of the box.
+    room: f32,
     pub theme: Theme,
     pub fonts: Fonts,
     pub field: Field,
+    pub title: Field,
+    tag: Field,
     hits: Vec<Hit>,
     pub hovered: Option<Id>,
     /// The pointer has rested on something long enough for a tooltip.
     pub show_tip: bool,
-    scroll: [f32; 2],
-    picker: Option<Picker>,
+    /// The first tag in the list, and the marked one it was chosen for.
+    first: usize,
+    marked: Option<usize>,
+    panel: Option<Panel>,
     /// Loaded pictures; None for those that could not be read.
     pub pictures: HashMap<PathBuf, Option<Pixmap>>,
     /// Pictures that somebody has to load.
@@ -87,14 +93,18 @@ impl View {
     pub fn new(theme: Theme, fonts: Fonts) -> Self {
         View {
             rows: ROWS,
+            room: HEIGHT,
             theme,
             fonts,
             field: Field::new(),
+            title: Field::single(),
+            tag: Field::single(),
             hits: vec![],
             hovered: None,
             show_tip: false,
-            scroll: [0.0; 2],
-            picker: None,
+            first: 0,
+            marked: None,
+            panel: None,
             pictures: HashMap::new(),
             wanted: vec![],
         }
@@ -118,116 +128,109 @@ impl View {
             .is_some_and(|id| self.hits.iter().any(|h| h.id == *id && !h.tip.is_empty()))
     }
 
-    fn has_lists(app: &App) -> bool {
-        !app.tasks.is_empty() || !app.notes.is_empty()
+    // Size --------------------------------------------------------------------
+
+    /// The highest the box gets on a screen: half of it.
+    fn most(screen: f32) -> f32 {
+        (screen / 2.0).min(HEIGHT - BELOW)
     }
 
-    /// As tall as the open list needs, up to a few rows. Only the lower edge
-    /// of the box moves when the tab changes.
-    fn list_height(&self, app: &App) -> f32 {
-        let len = match app.tab {
-            Tab::Notes => app.notes.len(),
-            Tab::Tasks => app.tasks.len(),
-        };
-        let rows = len.clamp(1, self.rows) as f32;
-        rows * ROW + (rows - 1.0) * ROW_GAP
+    /// Where the box begins. It grows downwards from there, and is in the
+    /// middle of the screen when it cannot grow any more.
+    pub fn top(screen: f32) -> f32 {
+        ((screen - Self::most(screen)) / 2.0).max(0.0)
     }
 
-    fn field_height(app: &App) -> f32 {
-        if app.is_note_open() {
-            10.0 * LINE
-        } else {
-            5.0 * LINE + 6.0
-        }
-    }
-
-    /// Shows fewer rows where the box would be higher than `room`.
-    pub fn fit(&mut self, app: &App, room: f32) {
+    /// Gives the text as many rows as it needs, as far as the screen allows.
+    pub fn fit(&mut self, app: &App, screen: f32, top: f32, scale: f32) {
+        self.room = (screen - top).min(HEIGHT);
         self.rows = ROWS;
-        while self.rows > 1 && self.box_height(app) > room {
-            self.rows -= 1;
-        }
+        let kind = LETTERS;
+        let free = Self::most(screen) - self.box_height(app);
+        let most = ROWS + (free / kind.line).max(0.0) as usize;
+        let w = WIDTH - 2.0 * (PAD + FIELD_PAD);
+        let rows = self
+            .field
+            .count(&mut self.fonts, &app.text, kind, w, scale, most);
+        self.rows = rows.max(ROWS);
     }
 
     pub fn box_height(&self, app: &App) -> f32 {
         if !app.ready {
-            return 2.0 * PAD + 72.0;
+            return 2.0 * PAD + 84.0;
         }
-        let mut h = 2.0 * PAD + Self::field_height(app) + 2.0 * FIELD_PAD + GAP + BAR;
-        if app.heading().is_some() {
-            h += 20.0 + GAP;
-        }
+        let mut h = 2.0 * PAD + self.field_height() + GAP + BAR;
         if !app.pictures().is_empty() {
             h += 60.0 + GAP;
         }
-        if Self::has_lists(app) {
-            h += GAP + 1.0 + GAP + BAR + 6.0 + self.list_height(app);
+        if app.message.is_some() {
+            h += MESSAGE;
         }
         h
     }
 
-    // Folder picker ---------------------------------------------------------
-
-    pub fn picker_open(&self) -> bool {
-        self.picker.is_some()
+    /// Title and text together.
+    fn field_height(&self) -> f32 {
+        TITLE + 1.0 + self.rows as f32 * LETTERS.line + 2.0 * FIELD_PAD
     }
 
-    pub fn open_picker(&mut self, app: &mut App) {
-        app.load_folders();
-        let selected = app
-            .folders
-            .iter()
-            .position(|f| f == app.destination())
-            .unwrap_or(0);
-        self.picker = Some(Picker {
-            selected,
-            scroll: 0.0,
+    // Tag list and settings ---------------------------------------------------
+
+    fn choices_shown(&self, y: f32) -> usize {
+        (((self.room - y - 14.0) / CHOICE) as usize).clamp(2, CHOICES)
+    }
+
+    pub fn panel_open(&self) -> bool {
+        self.panel.is_some()
+    }
+
+    pub fn open_panel(&mut self, app: &mut App) {
+        app.load_vaults();
+        self.panel = Some(Panel::default());
+    }
+
+    pub fn close_panel(&mut self) {
+        self.panel = None;
+    }
+
+    pub fn mark_setting(&mut self, app: &App, by: isize) {
+        let Some(panel) = &mut self.panel else { return };
+        let last = app.settings().len() - 1;
+        panel.marked = Some(match panel.marked {
+            None => 0,
+            Some(at) => at.saturating_add_signed(by).min(last),
         });
-        self.move_picker(app, 0);
     }
 
-    pub fn close_picker(&mut self) {
-        self.picker = None;
-    }
-
-    pub fn move_picker(&mut self, app: &App, by: isize) {
-        let Some(p) = &mut self.picker else { return };
-        p.selected = p
-            .selected
-            .saturating_add_signed(by)
-            .min(app.folders.len().saturating_sub(1));
-        let (top, shown) = (
-            p.selected as f32 * PICKER_ROW,
-            PICKER_ROWS as f32 * PICKER_ROW,
-        );
-        p.scroll = p.scroll.clamp((top + PICKER_ROW - shown).max(0.0), top);
-    }
-
-    pub fn picked<'a>(&self, app: &'a App) -> Option<&'a str> {
-        app.folders
-            .get(self.picker.as_ref()?.selected)
-            .map(String::as_str)
+    pub fn marked_setting(&self, app: &App) -> Option<Setting> {
+        app.settings().get(self.panel.as_ref()?.marked?).copied()
     }
 
     pub fn wheel(&mut self, app: &App, x: f32, y: f32, by: f32) {
-        if let Some(p) = &mut self.picker {
-            let most = app.folders.len().saturating_sub(PICKER_ROWS) as f32 * PICKER_ROW;
-            p.scroll = (p.scroll + by).clamp(0.0, most);
-            return;
-        }
-        if self.area(&Id::List).is_some_and(|a| a.contains(x, y)) {
-            self.scroll[app.tab as usize] += by; // kept in range while drawing
-        } else if self.area(&Id::Field).is_some_and(|a| a.contains(x, y)) {
-            self.field.scroll(&mut self.fonts, by);
+        match self.hit(x, y) {
+            Some(Id::Choice(_)) => {
+                let last = app.choices().len().saturating_sub(CHOICES);
+                let step = if by < 0.0 { -1 } else { 1 };
+                self.first = self.first.saturating_add_signed(step).min(last);
+            }
+            Some(Id::Field) => self.field.scroll(&mut self.fonts, by),
+            _ => {}
         }
     }
 
-    pub fn field_position(&self, x: f32, y: f32) -> usize {
-        let area = self.area(&Id::Field).unwrap_or_default().inset(FIELD_PAD);
-        self.field.position(x - area.x, y - area.y)
+    /// The place in the text or the title under a point.
+    pub fn position(&self, id: &Id, x: f32, y: f32) -> usize {
+        let area = self.area(id).unwrap_or_default();
+        let field = match id {
+            Id::Title => &self.title,
+            Id::Tags => &self.tag,
+            _ => &self.field,
+        };
+        let below = if *id == Id::Field { FIELD_PAD } else { 0.0 };
+        field.position(x - area.x - FIELD_PAD, y - area.y - below)
     }
 
-    // Drawing ---------------------------------------------------------------
+    // Drawing -----------------------------------------------------------------
 
     fn is_hovered(&self, id: &Id) -> bool {
         self.hovered.as_ref() == Some(id)
@@ -237,58 +240,35 @@ impl View {
         self.hits.push(Hit { area, id, tip });
     }
 
-    fn icon_button(
-        &mut self,
-        c: &mut Canvas,
-        icon: Icon,
-        area: Rect,
-        id: Id,
-        tip: &'static str,
-        alpha: f32,
-    ) {
-        let hovered = self.is_hovered(&id);
-        if hovered {
-            let in_row = matches!(id, Id::Check(_) | Id::Trash(..) | Id::Obsidian(..));
-            let radius = if in_row { DETAIL } else { CONTROL };
-            c.fill(area, radius, self.theme.fg, 0.1);
+    fn icon_button(&mut self, c: &mut Canvas, icon: Icon, area: Rect, id: Id, tip: &'static str) {
+        let on = self.is_hovered(&id) || (id == Id::Settings && self.panel.is_some());
+        let t = self.theme;
+        if on {
+            c.fill(area, CONTROL, t.fg, 0.1);
         }
-        let color = if hovered {
-            self.theme.fg
-        } else {
-            self.theme.dim
-        };
-        let alpha = if hovered { 1.0 } else { alpha };
-        c.icon(
-            icon,
-            area.x + area.w / 2.0,
-            area.y + area.h / 2.0,
-            18.0,
-            color,
-            alpha,
-        );
+        let (x, y) = (area.x + area.w / 2.0, area.y + area.h / 2.0);
+        c.icon(icon, x, y, 18.0, if on { t.fg } else { t.dim }, 1.0);
         self.add(area, id, tip);
     }
 
-    /// Draws a text button that ends at `right` and returns where it starts.
-    fn button(&mut self, c: &mut Canvas, text: &str, right: f32, y: f32, id: Id) -> f32 {
-        let main = id == Id::Save;
-        let hovered = self.is_hovered(&id);
+    /// Draws the main button so that it ends at `right`; returns where it starts.
+    fn button(
+        &mut self,
+        c: &mut Canvas,
+        text: &str,
+        right: f32,
+        y: f32,
+        id: Id,
+        tip: &'static str,
+    ) -> f32 {
         let t = self.theme;
-        let f = if main {
-            font(14.0, t.on_accent).bold()
-        } else {
-            font(14.0, if hovered { t.fg } else { t.dim })
-        };
-        let w = text_width(&mut self.fonts, text, f, c.scale) + if main { 28.0 } else { 20.0 };
+        let f = font(14.0, t.on_accent).bold();
+        let w = text_width(&mut self.fonts, text, f, c.scale) + 28.0;
         let area = Rect::new(right - w, y, w, BAR);
-        if main {
-            c.fill(area, CONTROL, t.accent, if hovered { 0.88 } else { 1.0 });
-        } else if hovered {
-            c.fill(area, CONTROL, t.raised, 1.0);
-        }
-        let x = area.x + if main { 14.0 } else { 10.0 };
-        c.text(&mut self.fonts, text, x, y + BAR / 2.0, w, f);
-        self.add(area, id, if main { "Ctrl+Enter" } else { "" });
+        let alpha = if self.is_hovered(&id) { 0.88 } else { 1.0 };
+        c.fill(area, CONTROL, t.accent, alpha);
+        c.text(&mut self.fonts, text, area.x + 14.0, y + BAR / 2.0, w, f);
+        self.add(area, id, tip);
         area.x
     }
 
@@ -304,73 +284,90 @@ impl View {
         self.add(whole, Id::Box, "");
         let (x, w) = (PAD, WIDTH - 2.0 * PAD);
         let mut y = PAD;
-        if !app.ready {
-            c.text(
-                &mut self.fonts,
-                "Obsidian vault not found",
-                x,
-                y + 12.0,
-                w,
-                font(15.0, t.fg).bold(),
-            );
-            let why = format!("There is no .obsidian folder in {}", app.vault().display());
-            c.text(&mut self.fonts, &why, x, y + 38.0, w, font(14.0, t.dim));
-            let file = crate::config::config_dir().join("config.toml");
-            let fix = format!("Set vault = \"…\" in {}", file.display());
-            c.text(&mut self.fonts, &fix, x, y + 60.0, w, font(14.0, t.dim));
-            return;
+        if app.ready {
+            let frame = Rect::new(x, y, w, self.field_height());
+            self.draw_field(c, app, frame);
+            y += frame.h + GAP;
+            y = self.draw_pictures(c, app, x, y);
+            self.draw_actions(c, app, x, y, w);
+            if let Some(message) = &app.message {
+                let (at, f) = (y + BAR + MESSAGE / 2.0 + 4.0, font(14.0, t.error));
+                c.text(&mut self.fonts, message, x + 2.0, at, w - 4.0, f);
+            }
+        } else {
+            self.draw_no_vault(c, app, x, y, w);
+            y = whole.h - PAD - BAR;
         }
-        if let Some(heading) = app.heading() {
-            let arrow = Rect::new(x - 4.0, y - 5.0, BAR, BAR);
-            self.icon_button(c, Icon::Back, arrow, Id::Back, "", 1.0);
-            let f = font(14.0, t.accent).bold();
-            c.text(&mut self.fonts, heading, x + 32.0, y + 10.0, w - 32.0, f);
-            y += 20.0 + GAP;
-        }
-        let frame = Rect::new(x, y, w, Self::field_height(app) + 2.0 * FIELD_PAD);
-        self.draw_field(c, app, frame);
-        y += frame.h + GAP;
-        y = self.draw_pictures(c, app, x, y);
-        self.draw_actions(c, app, x, y, w);
-        let bar = y;
-        y += BAR;
-        if Self::has_lists(app) {
-            y += GAP;
-            c.fill(Rect::new(x, y, w, 1.0), 0.0, t.line, 0.6);
-            y += 1.0 + GAP;
-            self.draw_tabs(c, app, x, y);
-            y += BAR + 6.0;
-            self.draw_list(c, app, Rect::new(x, y, w, self.list_height(app)));
-        }
-        if self.picker.is_some() {
-            self.draw_picker(c, app, x, bar + BAR + 4.0);
+        if self.panel.is_some() {
+            self.draw_panel(c, app, x + w, y + BAR + 4.0);
         }
         self.draw_tip(c);
     }
 
+    fn draw_no_vault(&mut self, c: &mut Canvas, app: &App, x: f32, y: f32, w: f32) {
+        let t = self.theme;
+        let mut line = |text: &str, y: f32, f| {
+            c.text(&mut self.fonts, text, x, y, w, f);
+        };
+        line(
+            "Obsidian vault not found",
+            y + 12.0,
+            font(15.0, t.fg).bold(),
+        );
+        let why = format!("There is no .obsidian folder in {}", app.vault().display());
+        line(&why, y + 36.0, font(14.0, t.dim));
+        if app.vaults.is_empty() {
+            let file = crate::config::config_dir().join("config.toml");
+            let fix = format!("Set vault = \"…\" in {}", file.display());
+            line(&fix, y + 60.0, font(14.0, t.dim));
+        } else {
+            self.button(c, "Choose a vault", x + w, y + 54.0, Id::Settings, "");
+        }
+    }
+
     fn draw_field(&mut self, c: &mut Canvas, app: &App, frame: Rect) {
         let t = self.theme;
+        let kind = LETTERS;
         c.fill(frame, CONTROL, t.field, 1.0);
-        let text = frame.inset(FIELD_PAD);
-        self.field
-            .update(&mut self.fonts, &app.editor, text.w, text.h, c.scale);
-        if app.editor.text().is_empty() {
-            let hint = if app.heading().is_some() {
-                "Write what's on your mind…"
-            } else {
-                "Write what's on your mind, or start with + for a task"
-            };
-            c.text(
-                &mut self.fonts,
-                hint,
-                text.x + 3.0,
-                text.y + LINE / 2.0,
-                text.w,
-                font(15.0, t.faint),
-            );
+        let (x, w) = (frame.x + FIELD_PAD, frame.w - 2.0 * FIELD_PAD);
+
+        let bar = Rect::new(frame.x, frame.y, frame.w, TITLE);
+        let mid = bar.y + TITLE / 2.0;
+        let line = Rect::new(x, mid - kind.line / 2.0, w, kind.line);
+        let scale = c.scale;
+        let (fonts, title) = (&mut self.fonts, &app.title);
+        self.title.update(fonts, title, kind, w, line.h, scale);
+        let focused = app.focus == Focus::Title;
+        self.title.draw(c, fonts, title, line, &t, focused);
+        // The name comes from the text, or gets a number because it is taken.
+        let faint = font(kind.size, t.faint);
+        let name = app.name();
+        if title.text().is_empty() {
+            let name = name.map_or("Title".into(), |n| n.name);
+            c.text(fonts, &name, x + 3.0, mid, w - 3.0, faint);
+        } else if let Some(name) = name.filter(|n| !n.number.is_empty()) {
+            let at = self.title.width() + 5.0;
+            let number = name.number.trim();
+            if at < w - 24.0 {
+                c.text(fonts, number, x + at, mid, w - at, faint);
+            }
         }
-        self.field.draw(c, &mut self.fonts, &app.editor, text, &t);
-        self.add(frame, Id::Field, "");
+        self.add(bar, Id::Title, "");
+        c.fill(Rect::new(x, bar.y + TITLE, w, 1.0), 0.0, t.line, 0.7);
+
+        let top = bar.y + TITLE + 1.0;
+        let below = Rect::new(frame.x, top, frame.w, frame.y + frame.h - top);
+        let area = below.inset(FIELD_PAD);
+        let (fonts, text) = (&mut self.fonts, &app.text);
+        self.field.update(fonts, text, kind, area.w, area.h, scale);
+        if text.text().is_empty() {
+            let mid = area.y + kind.line / 2.0;
+            let hint = "Write what's on your mind…";
+            c.text(fonts, hint, area.x + 3.0, mid, area.w, faint);
+        }
+        let focused = app.focus == Focus::Text;
+        self.field.draw(c, fonts, text, area, &t, focused);
+        self.add(below, Id::Field, "");
     }
 
     fn draw_pictures(&mut self, c: &mut Canvas, app: &App, x: f32, y: f32) -> f32 {
@@ -392,297 +389,226 @@ impl View {
     }
 
     fn draw_actions(&mut self, c: &mut Canvas, app: &App, x: f32, y: f32, w: f32) {
+        let tip = "Ctrl+Enter";
+        let mut right = self.button(c, "Save", x + w, y, Id::Save, tip) - 6.0 - BAR;
+        let square = |x: f32| Rect::new(x, y, BAR, BAR);
+        let tip = "Add screenshot";
+        self.icon_button(c, Icon::Camera, square(right), Id::Camera, tip);
+        right -= BAR + 2.0;
+        let tip = "Settings   Ctrl+,";
+        self.icon_button(c, Icon::Settings, square(right), Id::Settings, tip);
+        self.draw_tags(c, app, x, y, right - GAP);
+    }
+
+    fn draw_tags(&mut self, c: &mut Canvas, app: &App, x: f32, y: f32, right: f32) {
+        const MOST: f32 = 150.0;
         let t = self.theme;
         let mid = y + BAR / 2.0;
-        let mut right = self.button(c, "Save", x + w, y, Id::Save) - 6.0;
-        self.icon_button(
-            c,
-            Icon::Camera,
-            Rect::new(right - BAR, y, BAR, BAR),
-            Id::Camera,
-            "Add screenshot",
-            1.0,
-        );
-        right -= BAR + 4.0;
-        if app.can_undo() {
-            right = self.button(c, "Undo", right, y, Id::Undo) - 4.0;
-        }
-        // Tasks always go to their own folder.
-        let fixed = app.is_task();
-        let area = Rect::new(x, y, 170.0, BAR);
-        let on = !fixed && (self.is_hovered(&Id::Folder) || self.picker.is_some());
-        c.fill(area, CONTROL, t.raised, if on { 1.0 } else { 0.6 });
-        let color = if fixed { t.dim } else { t.fg };
-        let room = if fixed { 150.0 } else { 128.0 };
-        c.text(
-            &mut self.fonts,
-            app.destination(),
-            x + 10.0,
-            mid,
-            room,
-            font(14.0, color),
-        );
-        if !fixed {
-            c.icon(Icon::Chevron, x + 154.0, mid, 14.0, t.dim, 1.0);
-            self.add(area, Id::Folder, "");
-        }
-        let left = x + 180.0;
-        let (text, color) = match &app.message {
-            Some((text, true)) => (text.clone(), t.error),
-            Some((text, false)) => (text.clone(), t.dim),
-            None => {
-                let (text, task) = app.hint();
-                (text, if task { t.accent } else { t.dim })
+        let writing = app.focus == Focus::Tags || !app.typed.text().is_empty();
+        let f = font(14.0, t.fg);
+        let label = font(14.0, t.dim);
+        let button = text_width(&mut self.fonts, "Tag", label, c.scale) + 38.0;
+        let mut room = right - x - if writing { TAG_INPUT } else { button };
+        // The last tags are shown when there is no room for all.
+        let mut widths: Vec<f32> = Vec::new();
+        for tag in app.tags.iter().rev() {
+            let w = text_width(&mut self.fonts, tag, f, c.scale).min(MOST) + 36.0;
+            let more = if widths.len() + 1 < app.tags.len() {
+                40.0
+            } else {
+                0.0
+            };
+            if w + 6.0 + more > room {
+                break;
             }
-        };
-        c.text(
-            &mut self.fonts,
-            &text,
-            left,
-            mid,
-            right - left - 4.0,
-            font(14.0, color),
-        );
-    }
-
-    fn draw_tabs(&mut self, c: &mut Canvas, app: &App, x: f32, y: f32) {
-        let (open, due) = app.task_counts();
-        let due = if due > 0 {
-            format!("  ·  {due} due")
-        } else {
-            String::new()
-        };
+            room -= w + 6.0;
+            widths.push(w);
+        }
+        let hidden = app.tags.len() - widths.len();
         let mut x = x;
-        for (tab, text) in [
-            (Tab::Notes, format!("Notes {}", app.notes.len())),
-            (Tab::Tasks, format!("Tasks {open}{due}")),
-        ] {
-            let id = Id::Tab(tab);
-            let t = self.theme;
-            let active = app.tab == tab;
-            let f = font(
-                13.0,
-                if active || self.is_hovered(&id) {
-                    t.fg
-                } else {
-                    t.dim
-                },
-            );
-            let w = text_width(&mut self.fonts, &text, f, c.scale) + 20.0;
-            let area = Rect::new(x, y, w, BAR);
-            if active {
-                c.fill(area, CONTROL, t.raised, 1.0);
-            }
-            c.text(&mut self.fonts, &text, x + 10.0, y + BAR / 2.0, w, f);
-            self.add(area, id, "");
-            x += w + 4.0;
+        if hidden > 0 {
+            c.text(&mut self.fonts, &format!("+{hidden}"), x, mid, 34.0, label);
+            x += 34.0;
         }
-    }
-
-    fn draw_list(&mut self, c: &mut Canvas, app: &App, area: Rect) {
-        let t = self.theme;
-        self.add(area, Id::List, "");
-        let (items, empty) = match app.tab {
-            Tab::Notes => (&app.notes, "No notes here"),
-            Tab::Tasks => (&app.tasks, "No tasks"),
-        };
-        if items.is_empty() {
+        for (tag, w) in app.tags[hidden..].iter().zip(widths.iter().rev()) {
+            let area = Rect::new(x, y, *w, BAR);
+            let id = Id::Tag(tag.clone());
+            let on = self.is_hovered(&id);
+            c.fill(area, CONTROL, t.raised, 1.0);
+            c.text(&mut self.fonts, tag, x + 10.0, mid, MOST, f);
+            let color = if on { t.fg } else { t.dim };
+            c.icon(Icon::Close, x + w - 15.0, mid, 14.0, color, 1.0);
+            self.add(area, id, "Remove tag");
+            x += w + 6.0;
+        }
+        if !writing {
+            let area = Rect::new(x, y, button, BAR);
+            let on = self.is_hovered(&Id::Tags);
+            let color = if on { t.fg } else { t.dim };
+            c.fill(area, CONTROL, t.raised, if on { 1.0 } else { 0.6 });
+            c.icon(Icon::Plus, x + 16.0, mid, 14.0, color, 1.0);
             c.text(
                 &mut self.fonts,
-                empty,
-                area.x + 10.0,
-                area.y + ROW / 2.0,
-                area.w,
+                "Tag",
+                x + 28.0,
+                mid,
+                40.0,
+                font(14.0, color),
+            );
+            self.add(area, Id::Tags, "");
+            return;
+        }
+        let area = Rect::new(x, y, TAG_INPUT, BAR);
+        c.framed(area, CONTROL, t.field, t.line);
+        let kind = Type {
+            size: 14.0,
+            line: 20.0,
+        };
+        let w = area.w - 2.0 * FIELD_PAD;
+        let line = Rect::new(x + FIELD_PAD, mid - kind.line / 2.0, w, kind.line);
+        let (fonts, typed) = (&mut self.fonts, &app.typed);
+        self.tag.update(fonts, typed, kind, w, line.h, c.scale);
+        if typed.text().is_empty() {
+            c.text(fonts, "Tag", line.x + 3.0, mid, w, font(14.0, t.faint));
+        }
+        let focused = app.focus == Focus::Tags;
+        self.tag.draw(c, fonts, typed, line, &t, focused);
+        self.add(area, Id::Tags, "");
+        if focused {
+            self.draw_choices(c, app, x, y + BAR + 4.0);
+        }
+    }
+
+    fn draw_choices(&mut self, c: &mut Canvas, app: &App, x: f32, y: f32) {
+        let t = self.theme;
+        let choices = app.choices();
+        let note = match app.typed.text().trim() {
+            "" if app.tags.is_empty() => "No tags yet, type one",
+            "" => "No other tags",
+            _ => "A tag needs a letter",
+        };
+        let most = self.choices_shown(y);
+        let shown = choices.len().clamp(1, most);
+        self.first = self.first.min(choices.len().saturating_sub(shown));
+        if self.marked != app.marked {
+            self.marked = app.marked;
+            let at = app.marked.unwrap_or(0);
+            self.first = self.first.clamp((at + 1).saturating_sub(shown), at);
+        }
+        let area = Rect::new(x, y, 220.0, shown as f32 * CHOICE + 8.0);
+        c.framed(area, SURFACE, mix(t.bg, t.raised, 0.6), t.line);
+        self.add(area, Id::Box, "");
+        let inner = area.inset(4.0);
+        if choices.is_empty() {
+            let mid = inner.y + CHOICE / 2.0;
+            c.text(
+                &mut self.fonts,
+                note,
+                inner.x + 10.0,
+                mid,
+                inner.w - 14.0,
                 font(14.0, t.dim),
             );
             return;
         }
-        let shown = items.len().min(ROW_LIMIT);
-        let more = items.len() - shown;
-        let content = (shown + usize::from(more > 0)) as f32 * (ROW + ROW_GAP) - ROW_GAP;
-        let scroll = self.scroll[app.tab as usize].clamp(0.0, (content - area.h).max(0.0));
-        self.scroll[app.tab as usize] = scroll;
-        c.clip(Some(area));
-        let (today, now) = (clock::today(), SystemTime::now());
-        let bar = if content > area.h { 8.0 } else { 0.0 };
-        for (i, item) in items.iter().take(shown).enumerate() {
-            let y = area.y + i as f32 * (ROW + ROW_GAP) - scroll;
-            if y + ROW <= area.y || y >= area.y + area.h {
-                continue;
+        let rows = choices.iter().enumerate().skip(self.first).take(shown);
+        for (row, (i, choice)) in rows.enumerate() {
+            let y = inner.y + row as f32 * CHOICE;
+            let area = Rect::new(inner.x, y, inner.w, CHOICE);
+            self.draw_mark(c, area, app.marked == Some(i), &Id::Choice(i));
+            let (mut x, mid) = (area.x + 10.0, y + CHOICE / 2.0);
+            if choice.new {
+                c.icon(Icon::Plus, x + 6.0, mid, 14.0, t.accent, 1.0);
+                x += 20.0;
             }
-            let end = match item.day {
-                Some(day) => rules::day_label(day, today),
-                None => rules::ago(
-                    now.duration_since(item.modified)
-                        .map_or(0, |d| d.as_secs() as i64),
-                ),
-            };
-            let late = item.day.is_some_and(|d| d < today) && !item.done;
-            self.draw_row(
-                c,
-                app,
-                Rect::new(area.x, y, area.w - bar, ROW),
-                area,
-                item,
-                &end,
-                late,
-            );
+            let w = area.x + area.w - x - 14.0;
+            c.text(&mut self.fonts, &choice.tag, x, mid, w, font(14.0, t.fg));
+            self.add(area, Id::Choice(i), "");
         }
-        if more > 0 {
-            let y = area.y + shown as f32 * (ROW + ROW_GAP) - scroll + ROW / 2.0;
-            c.text(
-                &mut self.fonts,
-                &format!("{more} more in Obsidian"),
-                area.x + 10.0,
-                y,
-                area.w,
-                font(13.0, t.dim),
-            );
-        }
-        if content > area.h {
-            let size = (area.h * area.h / content).max(24.0);
-            let y = area.y + (area.h - size) * scroll / (content - area.h);
-            c.fill(
-                Rect::new(area.x + area.w - 4.0, y, 3.0, size),
-                1.5,
-                t.fg,
-                0.25,
-            );
-        }
-        c.clip(None);
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn draw_row(
-        &mut self,
-        c: &mut Canvas,
-        app: &App,
-        row: Rect,
-        list: Rect,
-        item: &crate::store::Item,
-        end: &str,
-        late: bool,
-    ) {
-        let t = self.theme;
-        let tab = app.tab;
-        let name = || item.name.clone();
-        let alpha = if item.done { 0.6 } else { 1.0 };
-        let (mut x, mut right) = (row.x, row.x + row.w);
-        let square = |x: f32| Rect::new(x, row.y + 2.0, BAR, BAR);
-        let first = self.hits.len();
-        // The whole row, so that nothing flickers between the icons above it.
-        self.add(row, Id::Row(tab, name()), "");
-        let open = app.is_open(tab, &item.name);
-        let parts = [
-            Id::Row(tab, name()),
-            Id::Obsidian(tab, name()),
-            Id::Trash(tab, name()),
-            Id::Check(name()),
-        ];
-        let on = self.hovered.as_ref().is_some_and(|h| parts.contains(h));
-        if open || on {
-            c.fill(row, CONTROL, t.raised, if open { 1.0 } else { 0.7 });
-        }
-        // What can be done with a row steps back until the row is meant.
-        let quiet = if on { 1.0 } else { 0.55 * alpha };
-        if tab == Tab::Tasks {
-            let (icon, tip) = if item.done {
-                (Icon::CircleCheck, "Mark as not done")
-            } else {
-                (Icon::Circle, "Mark as done")
-            };
-            self.icon_button(c, icon, square(x), Id::Check(name()), tip, alpha);
-            x += BAR + 4.0;
-        }
-        right -= BAR + 2.0;
-        self.icon_button(
-            c,
-            Icon::Trash,
-            square(right),
-            Id::Trash(tab, name()),
-            "Move to trash",
-            quiet,
-        );
-        right -= BAR + 2.0;
-        self.icon_button(
-            c,
-            Icon::External,
-            square(right),
-            Id::Obsidian(tab, name()),
-            "Open in Obsidian",
-            quiet,
-        );
-        right -= 4.0;
-        let area = Rect::new(x, row.y, right - x, row.h);
-        let small = Font {
-            alpha,
-            ..font(13.0, if late { t.error } else { t.dim })
-        };
-        let w = text_width(&mut self.fonts, end, small, c.scale);
-        let mid = row.y + row.h / 2.0;
-        c.text(&mut self.fonts, end, right - 10.0 - w, mid, w + 2.0, small);
-        let title =
-            font(15.0, if open { t.accent } else { t.fg }).alpha(if open { 1.0 } else { alpha });
-        c.text(
-            &mut self.fonts,
-            &item.title,
-            x + 10.0,
-            mid,
-            area.w - w - 32.0,
-            title,
-        );
-        // Only what is seen can be clicked.
-        for hit in &mut self.hits[first..] {
-            hit.area = hit.area.overlap(&list);
+        if choices.len() > shown {
+            let size = (inner.h * shown as f32 / choices.len() as f32).max(16.0);
+            let way = self.first as f32 / (choices.len() - shown) as f32;
+            let y = inner.y + (inner.h - size) * way;
+            let bar = Rect::new(inner.x + inner.w - 4.0, y, 3.0, size);
+            c.fill(bar, 1.5, t.fg, 0.25);
         }
     }
 
-    fn draw_picker(&mut self, c: &mut Canvas, app: &App, x: f32, y: f32) {
-        let t = self.theme;
-        let Some(Picker { selected, scroll }) = self.picker else {
-            return;
+    fn draw_mark(&self, c: &mut Canvas, area: Rect, marked: bool, id: &Id) {
+        let alpha = match (marked, self.is_hovered(id)) {
+            (true, _) => 0.12,
+            (_, true) => 0.06,
+            _ => return,
         };
-        let shown = app.folders.len().min(PICKER_ROWS) as f32;
-        let area = Rect::new(x, y, 260.0, shown * PICKER_ROW + 8.0);
+        c.fill(area, CONTROL, self.theme.fg, alpha);
+    }
+
+    fn draw_panel(&mut self, c: &mut Canvas, app: &App, right: f32, y: f32) {
+        const W: f32 = 320.0;
+        const LABEL: f32 = 26.0;
+        let t = self.theme;
+        let vaults = app.vaults.len();
+        let list = if vaults > 0 {
+            LABEL + vaults as f32 * CHOICE + 8.0
+        } else {
+            0.0
+        };
+        let h = 2.0 * 8.0 + list + BAR;
+        // Rather over the box than beyond the edge of the screen.
+        let y = y.min(self.room - h - 6.0).max(0.0);
+        let area = Rect::new(right - W, y, W, h);
         c.framed(area, SURFACE, mix(t.bg, t.raised, 0.6), t.line);
         self.add(area, Id::Box, "");
-        let inner = area.inset(4.0);
-        c.clip(Some(inner));
-        for (i, folder) in app.folders.iter().enumerate() {
-            let row = Rect::new(
-                inner.x,
-                inner.y + i as f32 * PICKER_ROW - scroll,
-                inner.w,
-                PICKER_ROW,
-            );
-            let seen = row.overlap(&inner);
-            if seen.h <= 0.0 {
-                continue;
-            }
-            if i == selected || self.is_hovered(&Id::Choice(i)) {
-                c.fill(row, CONTROL, t.fg, if i == selected { 0.12 } else { 0.06 });
-            }
-            c.text(
-                &mut self.fonts,
-                folder,
-                row.x + 10.0,
-                row.y + PICKER_ROW / 2.0,
-                row.w - 34.0,
-                font(14.0, t.fg),
-            );
-            if folder == app.destination() {
-                c.icon(
-                    Icon::Check,
-                    row.x + row.w - 14.0,
-                    row.y + PICKER_ROW / 2.0,
-                    14.0,
-                    t.accent,
-                    1.0,
-                );
-            }
-            self.add(seen, Id::Choice(i), "");
+        let marked = self.marked_setting(app);
+        let inner = area.inset(8.0);
+        let (x, mut y) = (inner.x, inner.y);
+        let small = font(13.0, t.dim);
+        if vaults > 0 {
+            let mid = y + LABEL / 2.0;
+            c.text(&mut self.fonts, "Vault", x + 8.0, mid, 200.0, small);
+            y += LABEL;
         }
-        c.clip(None);
+        for (i, path) in app.vaults.iter().enumerate() {
+            let setting = Setting::Vault(i);
+            let row = Rect::new(x, y, inner.w, CHOICE);
+            let mid = y + CHOICE / 2.0;
+            self.draw_mark(c, row, marked == Some(setting), &Id::Setting(setting));
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            let f = font(14.0, t.fg);
+            c.text(&mut self.fonts, &name, x + 8.0, mid, inner.w - 40.0, f);
+            if app.is_set(setting) {
+                let x = x + inner.w - 16.0;
+                c.icon(Icon::Check, x, mid, 14.0, t.accent, 1.0);
+            }
+            self.add(row, Id::Setting(setting), "");
+            y += CHOICE;
+        }
+        if vaults > 0 {
+            y += 8.0;
+        }
+        let mid = y + BAR / 2.0;
+        c.text(&mut self.fonts, "Notification", x + 8.0, mid, 110.0, small);
+        let mut right = x + inner.w;
+        for (text, on) in [("Off", false), ("On", true)] {
+            let setting = Setting::Notify(on);
+            let id = Id::Setting(setting);
+            let set = app.is_set(setting);
+            let color = if set || self.is_hovered(&id) {
+                t.fg
+            } else {
+                t.dim
+            };
+            let f = font(13.0, color);
+            let w = text_width(&mut self.fonts, text, f, c.scale) + 20.0;
+            let area = Rect::new(right - w, y, w, BAR);
+            if set {
+                c.fill(area, CONTROL, t.accent, 0.25);
+            }
+            self.draw_mark(c, area, marked == Some(setting), &id);
+            c.text(&mut self.fonts, text, area.x + 10.0, mid, w, f);
+            self.add(area, id, "");
+            right -= w + 2.0;
+        }
     }
 
     fn draw_tip(&mut self, c: &mut Canvas) {

@@ -59,7 +59,7 @@ rustPlatform.buildRustPackage {
   '';
 
   meta = {
-    description = "Small box for writing notes and tasks into an Obsidian vault";
+    description = "Small box for writing notes into an Obsidian vault";
     homepage = "https://github.com/nullflake/bitig";
     license = lib.licenses.mit;
     mainProgram = "bitig";

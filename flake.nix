@@ -1,5 +1,5 @@
 {
-  description = "Bitig, a small box for writing notes and tasks into an Obsidian vault";
+  description = "Bitig, a small box for writing notes into an Obsidian vault";
 
   inputs.nixpkgs.url = "github:nixos/nixpkgs/nixos-unstable";
 

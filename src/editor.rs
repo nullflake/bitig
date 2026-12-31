@@ -170,38 +170,6 @@ impl Editor {
         true
     }
 
-    /// Takes over a text that changed elsewhere and keeps the cursor beside
-    /// the same words.
-    pub fn follow(&mut self, text: &str) {
-        let text = clean(text);
-        if text == self.now.text {
-            return;
-        }
-        let old = &self.now.text;
-        let same = |a: &mut dyn Iterator<Item = (char, char)>| -> usize {
-            a.take_while(|(a, b)| a == b)
-                .map(|(c, _)| c.len_utf8())
-                .sum()
-        };
-        let head = same(&mut old.chars().zip(text.chars()));
-        let tail = same(&mut old[head..].chars().rev().zip(text[head..].chars().rev()));
-        let moved = |at: usize| {
-            if at <= head {
-                at
-            } else {
-                text.len() - (old.len() - at).min(tail)
-            }
-        };
-        let (cursor, anchor) = (moved(self.now.cursor), moved(self.now.anchor));
-        self.remember(Kind::Other);
-        self.now = State {
-            text,
-            cursor,
-            anchor,
-        };
-        self.run = None;
-    }
-
     fn replace(&mut self, range: std::ops::Range<usize>, text: &str, kind: Kind) {
         self.remember(kind);
         self.now.cursor = range.start + text.len();
@@ -394,20 +362,6 @@ mod tests {
     }
 
     #[test]
-    fn follows_changes_from_elsewhere() {
-        let mut e = Editor::new("one two");
-        e.go(Move::To(4), false);
-        e.follow("zero one two");
-        assert_eq!(e.cursor(), 9);
-        e.follow("zero one two three");
-        assert_eq!(e.cursor(), 9);
-        e.follow("");
-        assert_eq!(e.cursor(), 0);
-        assert!(e.undo());
-        assert_eq!(e.text(), "zero one two three");
-    }
-
-    #[test]
     fn pasted_text_is_cleaned() {
         let mut e = Editor::new("");
         e.insert("a\r\nb\rc\u{0}\u{1b}d\te");
@@ -438,13 +392,12 @@ mod tests {
         for _ in 0..200 {
             let mut e = Editor::new("Işık 👨‍👩‍👧 e\u{301}\nğ");
             for _ in 0..100 {
-                match roll(8) {
+                match roll(7) {
                     0 | 1 => e.insert(["a", " ", "\n", "ş", "🇹🇷", "two words"][roll(6)]),
                     2 => e.erase(moves[roll(8)]),
                     3 => e.go(Move::To(roll(40)), roll(2) == 0),
                     4 => drop(e.undo()),
                     5 => drop(e.redo()),
-                    6 => e.follow(["x", "Işık", "longer text ş"][roll(3)]),
                     _ => e.go(moves[roll(8)], roll(2) == 0),
                 }
                 let sel = e.selection();

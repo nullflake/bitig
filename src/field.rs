@@ -8,11 +8,20 @@ use cosmic_text::{
 };
 use unicode_segmentation::UnicodeSegmentation;
 
-const SIZE: f32 = 15.0;
-pub const LINE: f32 = 22.0;
+/// Letters and lines, in logical pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Type {
+    pub size: f32,
+    pub line: f32,
+}
 
 pub struct Field {
     buffer: Buffer,
+    /// A field with one line does not wrap; it moves sideways instead.
+    single: bool,
+    /// How far, in real pixels.
+    aside: f32,
+    line: f32,
     scale: f32,
     revision: Option<u64>,
     cursor: usize,
@@ -22,11 +31,14 @@ pub struct Field {
 
 impl Field {
     pub fn new() -> Self {
-        let mut buffer = Buffer::new_empty(Metrics::new(SIZE, LINE));
+        let mut buffer = Buffer::new_empty(Metrics::new(15.0, 22.0));
         buffer.set_wrap(Wrap::WordOrGlyph);
         buffer.set_tab_width(4);
         Field {
             buffer,
+            single: false,
+            aside: 0.0,
+            line: 22.0,
             scale: 1.0,
             revision: None,
             cursor: usize::MAX,
@@ -34,26 +46,92 @@ impl Field {
         }
     }
 
-    /// Brings the field up to date before drawing or measuring.
-    pub fn update(&mut self, fonts: &mut Fonts, editor: &Editor, w: f32, h: f32, scale: f32) {
-        self.scale = scale;
+    pub fn single() -> Self {
+        let mut field = Self::new();
+        field.buffer.set_wrap(Wrap::None);
+        field.single = true;
+        field
+    }
+
+    /// Takes over text and measures; `h` is None to keep the height.
+    fn prepare(
+        &mut self,
+        fonts: &Fonts,
+        editor: &Editor,
+        kind: Type,
+        w: f32,
+        h: Option<f32>,
+        scale: f32,
+    ) {
+        (self.scale, self.line) = (scale, kind.line);
+        let height = h.map_or(self.buffer.size().1, |h| Some(h * scale));
         self.buffer.set_metrics_and_size(
-            Metrics::new(SIZE * scale, LINE * scale),
+            Metrics::new(kind.size * scale, kind.line * scale),
             Some(w * scale),
-            Some(h * scale),
+            height,
         );
         if self.revision != Some(editor.revision) {
             self.revision = Some(editor.revision);
             self.set_text(fonts, editor.text());
             self.cursor = usize::MAX;
         }
-        if self.cursor == editor.cursor() {
+    }
+
+    /// How many rows the text takes, counted up to `most`.
+    pub fn count(
+        &mut self,
+        fonts: &mut Fonts,
+        editor: &Editor,
+        kind: Type,
+        w: f32,
+        scale: f32,
+        most: usize,
+    ) -> usize {
+        self.prepare(fonts, editor, kind, w, None, scale);
+        let mut rows = 0;
+        for line in 0..self.buffer.lines.len() {
+            rows += self.rows(fonts, line);
+            if rows >= most {
+                return most;
+            }
+        }
+        rows
+    }
+
+    /// Brings the field up to date before drawing or measuring.
+    pub fn update(
+        &mut self,
+        fonts: &mut Fonts,
+        editor: &Editor,
+        kind: Type,
+        w: f32,
+        h: f32,
+        scale: f32,
+    ) {
+        let before = self.buffer.size();
+        self.prepare(fonts, editor, kind, w, Some(h), scale);
+        if self.cursor == editor.cursor() && self.buffer.size() == before {
             self.buffer.shape_until_scroll(&mut fonts.system, false);
         } else {
             self.cursor = editor.cursor();
             let at = self.locate(editor.text(), self.cursor);
             self.buffer.shape_until_cursor(&mut fonts.system, at, false);
         }
+        if self.single {
+            let at = self.locate(editor.text(), editor.cursor());
+            let (_, _, x) = self.row_of(fonts, at);
+            let room = (w - 2.0) * scale;
+            let most = (self.width() * scale - room).max(0.0);
+            self.aside = self.aside.clamp((x - room).max(0.0), x).min(most);
+        }
+    }
+
+    /// Width of the widest row that is shown.
+    pub fn width(&self) -> f32 {
+        self.buffer
+            .layout_runs()
+            .map(|run| run.line_w / self.scale)
+            .fold(0.0, f32::max)
     }
 
     /// Only lines that changed are shaped again.
@@ -104,7 +182,7 @@ impl Field {
 
     /// The text position under a point of the field.
     pub fn position(&self, x: f32, y: f32) -> usize {
-        let (x, y) = (x * self.scale, y * self.scale);
+        let (x, y) = (x * self.scale + self.aside, y * self.scale);
         let mut hit = 0;
         let mut first = true;
         for run in self.buffer.layout_runs() {
@@ -167,8 +245,9 @@ impl Field {
     }
 
     pub fn page(&self) -> i32 {
-        let height = self.buffer.size().1.unwrap_or(LINE);
-        ((height / (LINE * self.scale)) as i32 - 1).max(1)
+        let line = self.line * self.scale;
+        let height = self.buffer.size().1.unwrap_or(line);
+        ((height / line) as i32 - 1).max(1)
     }
 
     fn rows(&mut self, fonts: &mut Fonts, line: usize) -> usize {
@@ -210,9 +289,10 @@ impl Field {
         editor: &Editor,
         area: Rect,
         theme: &Theme,
+        focused: bool,
     ) {
         let s = self.scale;
-        let sel = editor.selection();
+        let sel = if focused { editor.selection() } else { 0..0 };
         let (from, to) = (
             self.locate(editor.text(), sel.start),
             self.locate(editor.text(), sel.end),
@@ -220,7 +300,8 @@ impl Field {
         let at = self.locate(editor.text(), editor.cursor());
         let (_, cursor_row, cursor_x) = self.row_of(fonts, at);
         let (mut line, mut row) = (usize::MAX, 0);
-        let (left, top) = (area.x * s, area.y * s);
+        let (left, top) = (area.x * s - self.aside, area.y * s);
+        let height = self.line;
         let scroll = self.buffer.scroll();
         canvas.clip(Some(area));
         // The first visible row may not be the first of its line.
@@ -240,7 +321,12 @@ impl Field {
                 }
                 // An empty line inside the selection still shows as selected.
                 if run.glyphs.is_empty() && line < to.line {
-                    canvas.fill(Rect::new(area.x, y / s, 5.0, LINE), 0.0, theme.accent, 0.35);
+                    canvas.fill(
+                        Rect::new(area.x, y / s, 5.0, height),
+                        0.0,
+                        theme.accent,
+                        0.35,
+                    );
                 }
             }
             canvas.glyphs(
@@ -251,10 +337,10 @@ impl Field {
                 theme.fg,
                 1.0,
             );
-            if line == at.line && row == cursor_row {
+            if focused && line == at.line && row == cursor_row {
                 let x = ((left + cursor_x).round() / s).min(area.x + area.w - 1.5);
                 canvas.fill(
-                    Rect::new(x, y / s + 2.0, 1.5, LINE - 4.0),
+                    Rect::new(x, y / s + 2.0, 1.5, height - 4.0),
                     0.0,
                     theme.accent,
                     1.0,
@@ -267,7 +353,7 @@ impl Field {
     fn skipped_rows(&mut self, fonts: &mut Fonts, scroll: Scroll) -> usize {
         let rows = self.rows(fonts, scroll.line);
         // Rows that lie wholly above the field are left out by the layout.
-        ((scroll.vertical / (LINE * self.scale) + 0.001) as usize).min(rows - 1)
+        ((scroll.vertical / (self.line * self.scale) + 0.001) as usize).min(rows - 1)
     }
 }
 
@@ -327,6 +413,12 @@ fn index_at(glyphs: &[LayoutGlyph], line: &str, x: f32) -> usize {
 mod tests {
     use super::*;
 
+    const LINE: f32 = 22.0;
+    const KIND: Type = Type {
+        size: 15.0,
+        line: LINE,
+    };
+
     struct Bench {
         fonts: Fonts,
         field: Field,
@@ -346,7 +438,7 @@ mod tests {
 
         fn update(&mut self) {
             self.field
-                .update(&mut self.fonts, &self.editor, 200.0, 110.0, 1.5);
+                .update(&mut self.fonts, &self.editor, KIND, 200.0, 110.0, 1.5);
         }
 
         fn go(&mut self, to: Move) {
@@ -454,6 +546,46 @@ mod tests {
         b.editor = Editor::new("other");
         b.update();
         assert_eq!(b.field.position(190.0, 1.0), 5);
+    }
+
+    #[test]
+    fn counting_rows() {
+        let mut b = Bench::new("one\n\nthree");
+        let count = |b: &mut Bench, most| {
+            b.field
+                .count(&mut b.fonts, &b.editor, KIND, 200.0, 1.5, most)
+        };
+        assert_eq!((count(&mut b, 9), count(&mut b, 2)), (3, 2));
+        b.editor.insert(" four five six seven eight nine ten");
+        assert!(count(&mut b, 9) > 3);
+        b.update();
+        assert_eq!(b.field.position(0.0, 1.0), 0);
+    }
+
+    // A field that becomes higher shows the text above again.
+    #[test]
+    fn growing() {
+        let mut b = Bench::new("1\n2\n3\n4\n5\n6");
+        assert!(b.field.position(0.0, 1.0) > 0);
+        b.field
+            .update(&mut b.fonts, &b.editor, KIND, 200.0, 6.0 * LINE, 1.5);
+        assert_eq!(b.field.position(0.0, 1.0), 0);
+    }
+
+    #[test]
+    fn a_single_line_moves_sideways() {
+        let mut b = Bench::new(&"word ".repeat(40));
+        b.field = Field::single();
+        b.update();
+        assert!(b.field.position(0.0, 1.0) > 100);
+        assert_eq!(b.field.position(199.0, 1.0), 200);
+        b.go(Move::Start);
+        assert_eq!(b.field.position(0.0, 1.0), 0);
+        b.go(Move::End);
+        b.editor.select_all();
+        b.editor.insert("ab");
+        b.update();
+        assert_eq!(b.field.position(0.0, 1.0), 0);
     }
 
     // Reusing unchanged lines must give what a fresh field gives.

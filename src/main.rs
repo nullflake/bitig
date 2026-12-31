@@ -1,4 +1,4 @@
-//! A small box for writing notes and tasks into an Obsidian vault.
+//! A small box for writing notes into an Obsidian vault.
 
 mod app;
 mod clock;
@@ -10,7 +10,7 @@ mod field;
 mod icons;
 mod input;
 mod instance;
-mod merge;
+mod obsidian;
 mod rules;
 mod shm;
 mod store;
